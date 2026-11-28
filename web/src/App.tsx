@@ -22,7 +22,7 @@ function Layout() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">SB</span>
+          <span className="brand-mark" aria-hidden="true">宿</span>
           <div>
             <strong>StayBalance</strong>
             <small>纯预订记录 · 酒店排序控制台</small>
