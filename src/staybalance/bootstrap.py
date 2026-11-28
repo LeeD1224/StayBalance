@@ -80,9 +80,14 @@ def _build_store(settings: Settings) -> Store:
     raise ValueError(f"unknown storage: {settings.storage}")
 
 
-def build_app(settings: Settings | None = None, *, with_provider: bool = True) -> App:
+def build_app(
+    settings: Settings | None = None,
+    *,
+    with_provider: bool = True,
+    store: Store | None = None,
+) -> App:
     settings = settings or Settings.from_env()
-    store = _build_store(settings)
+    store = store or _build_store(settings)
     provider = build_provider(settings) if with_provider else None
 
     catalog = Catalog.build(

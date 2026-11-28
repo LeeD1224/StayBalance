@@ -7,211 +7,34 @@ HTTP 服务是后续入站适配器；它应复用这里调用的 application �
 from __future__ import annotations
 
 import argparse
-import csv
 import json
-from dataclasses import asdict, replace
-from pathlib import Path
+import os
+from dataclasses import replace
 from typing import Any, Sequence
 
-from staybalance.bootstrap import App, build_app
-from staybalance.application.acceptance import AlphaDriftReport, alpha_drift_report
-from staybalance.application.evaluation import EvaluationComparison
+from staybalance.adapters.csv_io import read_bookings_file
+from staybalance.adapters.payloads import (
+    alpha_drift_payload,
+    catalog_payload,
+    comparison_payload,
+    estimation_payload,
+    evaluation_payload,
+    ingest_payload,
+    recommend_payload,
+    residual_payload,
+)
+from staybalance.application.acceptance import alpha_drift_report
 from staybalance.application.residual import (
     ResidualTrainingConfig,
     ResidualTrainer,
 )
-from staybalance.config import Settings
-from staybalance.domain.models import Booking
+from staybalance.bootstrap import build_app
+from staybalance.config import load_settings
 from staybalance.timeutil import parse_iso
 
 
 def _json_dump(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-
-
-def _parse_bool(value: str | None) -> bool:
-    return (value or "").strip().lower() in {"1", "true", "yes", "y"}
-
-
-def _read_bookings(path: str | Path) -> list[Booking]:
-    required = {
-        "booking_id",
-        "user_id",
-        "hotel_id",
-        "destination_id",
-        "price",
-        "booked_at",
-    }
-    bookings: list[Booking] = []
-    with Path(path).open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        missing = required - set(reader.fieldnames or ())
-        if missing:
-            raise ValueError(f"bookings CSV is missing columns: {sorted(missing)}")
-        for line_number, row in enumerate(reader, start=2):
-            try:
-                bookings.append(
-                    Booking(
-                        booking_id=row["booking_id"].strip(),
-                        user_id=row["user_id"].strip(),
-                        hotel_id=row["hotel_id"].strip(),
-                        destination_id=row["destination_id"].strip(),
-                        price=float(row["price"]),
-                        booked_at=parse_iso(row["booked_at"]),
-                        cancelled=_parse_bool(row.get("cancelled")),
-                        nights=int(row.get("nights") or 1),
-                    )
-                )
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError(f"bookings CSV line {line_number}: {exc}") from exc
-    return bookings
-
-
-def _catalog_payload(app: App) -> list[dict[str, Any]]:
-    return [
-        {
-            "destination_id": destination_id,
-            "type": app.catalog.type_by_destination.get(destination_id),
-            "hotels": stats.hotel_count,
-            "median_price": stats.median_price,
-            "chain_ratio": round(stats.chain_ratio, 4),
-        }
-        for destination_id, stats in app.catalog.stats.items()
-    ]
-
-
-def _recommend_payload(app: App, result: Any) -> dict[str, Any]:
-    items = []
-    for item in result.items:
-        hotel = app.catalog.hotels_by_id.get(item.hotel_id)
-        reasons = sorted(
-            (
-                (name, contribution)
-                for name, contribution in item.contributions.items()
-                if abs(contribution) > 1e-12
-            ),
-            key=lambda pair: abs(pair[1]),
-            reverse=True,
-        )[:3]
-        items.append(
-            {
-                "hotel_id": item.hotel_id,
-                "name": hotel.name if hotel else "",
-                "price": hotel.price if hotel else None,
-                "star": hotel.star if hotel else None,
-                "score": round(item.score, 6),
-                "price_percentile": round(item.price_percentile, 4),
-                "source": item.source,
-                "top_reasons": [
-                    [name, round(contribution, 6)] for name, contribution in reasons
-                ],
-            }
-        )
-    return {
-        "user_id": result.user_id,
-        "destination_id": result.destination_id,
-        "destination_type": result.destination_type,
-        "personalized": result.personalized,
-        "candidate_count": result.candidate_count,
-        "applied_adjusters": list(result.applied_adjusters),
-        "items": items,
-    }
-
-
-def _evaluation_payload(report: Any) -> dict[str, Any]:
-    return {
-        "cutoff": report.cutoff.isoformat(),
-        "k": report.k,
-        "cases": report.cases,
-        "overall_ndcg": round(report.overall_ndcg, 6),
-        "overall_hit": round(report.overall_hit, 6),
-        "personalized_cases": report.personalized_cases,
-        "buckets": [
-            {
-                **asdict(bucket),
-                "ndcg": round(bucket.ndcg, 6),
-                "hit": round(bucket.hit, 6),
-            }
-            for bucket in report.buckets
-        ],
-        "notes": list(report.notes),
-    }
-
-
-def _estimation_payload(report: Any) -> dict[str, Any]:
-    return {
-        "cutoff": report.cutoff.isoformat(),
-        "features": list(report.features),
-        "bookings": report.bookings,
-        "choice_sets": report.choice_sets,
-        "groups": report.groups,
-        "user_params": report.user_params,
-        "personalized": report.personalized,
-        "skipped": {
-            "missing_hotel": report.skipped_missing_hotel,
-            "missing_type": report.skipped_missing_type,
-            "destination_mismatch": report.skipped_destination_mismatch,
-            "short_choice": report.skipped_short_choice,
-        },
-        "notes": list(report.notes),
-    }
-
-
-def _comparison_payload(comparison: EvaluationComparison) -> dict[str, Any]:
-    return {
-        "cutoff": comparison.cutoff.isoformat(),
-        "k": comparison.k,
-        "cases": comparison.cases,
-        "personalized": _evaluation_payload(comparison.personalized),
-        "group_prior": _evaluation_payload(comparison.group_prior),
-        "buckets": [
-            {
-                "label": bucket.label,
-                "cases": bucket.cases,
-                "personalized_ndcg": round(bucket.personalized_ndcg, 6),
-                "group_prior_ndcg": round(bucket.group_prior_ndcg, 6),
-                "delta_ndcg": round(bucket.delta_ndcg, 6),
-                "personalized_hit": round(bucket.personalized_hit, 6),
-                "group_prior_hit": round(bucket.group_prior_hit, 6),
-                "delta_hit": round(bucket.delta_hit, 6),
-                "personalized_cases": bucket.personalized_cases,
-            }
-            for bucket in comparison.buckets
-        ],
-        "notes": list(comparison.notes),
-    }
-
-
-def _alpha_drift_payload(report: AlphaDriftReport) -> dict[str, Any]:
-    return {
-        "users_with_multiple_types": report.users_with_multiple_types,
-        "pairs": len(report.pairs),
-        "positive_pairs": report.positive_pairs,
-        "negative_pairs": report.negative_pairs,
-        "zero_pairs": report.zero_pairs,
-        "observations": [
-            {
-                "user_id": observation.user_id,
-                "destination_type": observation.destination_type,
-                "alpha": round(observation.alpha, 6),
-                "alpha_var": round(observation.alpha_var, 6),
-                "personalized": observation.personalized,
-            }
-            for observation in report.observations
-        ],
-        "pair_rows": [
-            {
-                "user_id": pair.user_id,
-                "low_type": pair.low_type,
-                "high_type": pair.high_type,
-                "low_alpha": round(pair.low_alpha, 6),
-                "high_alpha": round(pair.high_alpha, 6),
-                "delta": round(pair.delta, 6),
-            }
-            for pair in report.pairs
-        ],
-        "notes": list(report.notes),
-    }
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -223,6 +46,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("init", parents=[common], help="创建数据库与表")
     subparsers.add_parser("catalog", parents=[common], help="打印目的地统计与类型")
+    serve = subparsers.add_parser(
+        "serve", parents=[common], help="启动 HTTP API 与 Web 控制台"
+    )
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8787)
+    serve.add_argument("--settings-file", default=None)
 
     estimate = subparsers.add_parser(
         "estimate", parents=[common], help="估计群体先验与用户参数"
@@ -311,7 +140,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    settings = Settings.from_env()
+    if args.command == "serve":
+        if args.db:
+            os.environ["STAYBALANCE_DB_PATH"] = args.db
+        from staybalance.adapters.web.server import run_server
+
+        try:
+            run_server(
+                settings_file=args.settings_file,
+                host=args.host,
+                port=args.port,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}")
+            return 2
+        return 0
+
+    try:
+        settings = load_settings()
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}")
+        return 2
     if args.db:
         settings = replace(settings, db_path=args.db)
 
@@ -340,19 +189,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_pages=args.max_pages,
                 max_hotels=args.max_hotels,
             )
-            _json_dump(asdict(report))
+            _json_dump(ingest_payload(report))
             return 0
 
         if args.command == "import-bookings":
             app = build_app(settings, with_provider=False)
-            bookings = _read_bookings(args.path)
+            bookings = read_bookings_file(args.path)
             inserted = app.store.upsert_bookings(bookings)
             print(f"imported bookings={inserted} total={app.store.booking_count()}")
             return 0
 
         if args.command == "catalog":
             app = build_app(settings, with_provider=False)
-            _json_dump(_catalog_payload(app))
+            _json_dump(catalog_payload(app))
             return 0
 
         if args.command == "estimate":
@@ -369,7 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = app.estimator.run(
                 parse_iso(args.cutoff), replace=not args.keep_existing
             )
-            _json_dump(_estimation_payload(report))
+            _json_dump(estimation_payload(report))
             return 0
 
         if args.command == "recommend":
@@ -377,7 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = app.recommender.recommend(
                 args.user, args.destination, app.catalog, k=args.k
             )
-            _json_dump(_recommend_payload(app, result))
+            _json_dump(recommend_payload(app, result))
             return 0
 
         if args.command == "evaluate":
@@ -391,7 +240,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 app.estimator.run(cutoff, replace=True)
                 extra_notes = ("parameters re-estimated from pre-cutoff history",)
             report = app.evaluator.run(cutoff, k=args.k, extra_notes=extra_notes)
-            _json_dump(_evaluation_payload(report))
+            _json_dump(evaluation_payload(report))
             return 0
 
         if args.command == "acceptance":
@@ -410,8 +259,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             drift = alpha_drift_report(app.store, settings.type_labels)
             _json_dump(
                 {
-                    "comparison": _comparison_payload(comparison),
-                    "alpha_drift": _alpha_drift_payload(drift),
+                    "comparison": comparison_payload(comparison),
+                    "alpha_drift": alpha_drift_payload(drift),
                 }
             )
             return 0
@@ -448,13 +297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             ranker, report = trainer.train(cutoff)
             ranker.save(args.output)
-            _json_dump(
-                {
-                    "model": args.output,
-                    "report": asdict(report),
-                    "config": asdict(config),
-                }
-            )
+            _json_dump(residual_payload(args.output, report, config))
             return 0
 
         raise ValueError(f"unknown command: {args.command}")

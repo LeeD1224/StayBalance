@@ -53,6 +53,9 @@ flowchart TB
 | `adapters/providers/http_json.py` | 通用分页 JSON、字段映射、重试 | 供应商差异不进入核心 |
 | `adapters/storage/sqlite.py` | 酒店/预订/参数/先验/checkpoint | 单机初始化默认 |
 | `adapters/storage/memory.py` | 测试与演练 | 无持久化 |
+| `adapters/web/server.py` | 标准库 HTTP 入站 + `web/dist` 静态托管 | API 与静态同端口；不复制业务逻辑 |
+| `adapters/web/handlers.py` | JSON 路由、参数校验、错误形状 | 只调用 application / bootstrap |
+| `web/` | React + Vite 控制台 | 只通过 `/api/v1` 读写；不直接触碰 SQLite |
 
 ## 3. 运行时流程
 
@@ -133,7 +136,7 @@ flowchart TB
 | 精排 | 线性 WTP + 可选修正链 | 可解释、参数更新即时生效、抗过拟合 | 稀疏桶稳定不劣于基线且残差有增益时 |
 | 负例 | PU 加权混合负采样（阶段 2） | 未预订 ≠ 负例；硬/弱负例分层，隐藏正例按先验降权 | 真实数据上补 spy/消融，或残差无增益时移除 |
 | 存储 | SQLite 默认 | 单机可跑、事务简单、零依赖 | 并发写入或多实例部署时换 PG |
-| 配置 | 环境变量 | 容器友好，不引入 dotenv | 配置项继续膨胀时引入统一配置中心 |
+| 配置 | 环境变量基线 + 文件覆盖 | 容器友好；Web 设置页只覆盖可编辑项，凭据/存储仍由环境变量控制 | 配置项继续膨胀时引入统一配置中心 |
 
 ## 6. 有意的简化（及升级触发条件）
 

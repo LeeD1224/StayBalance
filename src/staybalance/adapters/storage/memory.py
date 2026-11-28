@@ -52,8 +52,18 @@ class MemoryStore:
     def all_bookings(self) -> list[Booking]:
         return sorted(self._bookings.values(), key=lambda b: (b.booked_at, b.booking_id))
 
+    def recent_bookings(self, limit: int) -> list[Booking]:
+        return sorted(
+            self._bookings.values(),
+            key=lambda b: (b.booked_at, b.booking_id),
+            reverse=True,
+        )[:limit]
+
     def booking_count(self) -> int:
         return len(self._bookings)
+
+    def booking_user_count(self) -> int:
+        return len({booking.user_id for booking in self._bookings.values()})
 
     # ParamsRepository
     def get_params(self, user_id: str, destination_type: str) -> ContextParams | None:
@@ -65,6 +75,9 @@ class MemoryStore:
     def params_for_user(self, user_id: str) -> list[ContextParams]:
         return [p for (uid, _), p in sorted(self._params.items()) if uid == user_id]
 
+    def param_count(self) -> int:
+        return len(self._params)
+
     def clear_params(self) -> None:
         self._params.clear()
 
@@ -74,6 +87,9 @@ class MemoryStore:
 
     def put_prior(self, prior: GroupPrior) -> None:
         self._priors[prior.destination_type] = prior
+
+    def prior_count(self) -> int:
+        return len(self._priors)
 
     def clear_priors(self) -> None:
         self._priors.clear()

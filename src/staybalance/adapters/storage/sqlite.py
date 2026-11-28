@@ -314,9 +314,24 @@ class SqliteStore:
             ).fetchall()
         return [self._row_to_booking(row) for row in rows]
 
+    def recent_bookings(self, limit: int) -> list[Booking]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM bookings ORDER BY booked_at DESC, booking_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [self._row_to_booking(row) for row in rows]
+
     def booking_count(self) -> int:
         with self._connect() as connection:
             row = connection.execute("SELECT COUNT(*) AS n FROM bookings").fetchone()
+        return int(row["n"])
+
+    def booking_user_count(self) -> int:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(DISTINCT user_id) AS n FROM bookings"
+            ).fetchone()
         return int(row["n"])
 
     # ParamsRepository
@@ -349,6 +364,11 @@ class SqliteStore:
             ).fetchall()
         return [_params_from_payload(row["payload"]) for row in rows]
 
+    def param_count(self) -> int:
+        with self._connect() as connection:
+            row = connection.execute("SELECT COUNT(*) AS n FROM user_params").fetchone()
+        return int(row["n"])
+
     def clear_params(self) -> None:
         with self._connect() as connection:
             connection.execute("DELETE FROM user_params")
@@ -374,6 +394,13 @@ class SqliteStore:
                 """,
                 (prior.destination_type, _prior_payload(prior), _now()),
             )
+
+    def prior_count(self) -> int:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS n FROM group_priors"
+            ).fetchone()
+        return int(row["n"])
 
     def clear_priors(self) -> None:
         with self._connect() as connection:

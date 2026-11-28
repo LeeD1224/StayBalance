@@ -15,7 +15,9 @@
 | WTP 估计器（条件 logit 简化版） | 已实现（经验贝叶斯收缩） |
 | PU 负采样 + 浅层残差精排 | 已实现（最小版：硬/弱负例 + PU 权重 + 单隐层残差） |
 | 两塔 ANN 补充召回 | 待实现（阶段 3） |
-| 在线 HTTP 入站、消息驱动的实时刷新 | 待实现（阶段 4） |
+| 内置 Web 控制台（React + TanStack Query） | 已实现（状态 / 推荐 / 评估 / 运营 / 设置） |
+| 在线 HTTP 入站 + 静态托管 | 已实现（标准库 `http.server`） |
+| 消息驱动的实时参数刷新 | 未实现（阶段 4） |
 
 阶段 1 的估计器、群体先验、参数快照与验收报告已落地；**验收门尚未通过**：还缺真实数据字段审计，以及用真实数据跑通基线对比和 α 漂移检查。阶段 2 的残差链已接入推荐并可关闭回滚；合成数据只证明管线可训练，不能证明稀疏桶增益。
 
@@ -48,6 +50,18 @@ STAYBALANCE_RESIDUAL_MODEL=/tmp/residual.json python3 -m staybalance.adapters.cl
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
+Web 控制台（前端构建后由同一个 Python 服务托管）：
+
+```bash
+cd web
+npm install
+npm run build
+cd ..
+PYTHONPATH=src python3 -m staybalance.adapters.cli serve --host 127.0.0.1 --port 8787
+```
+
+打开 <http://127.0.0.1:8787>。前端开发模式用 `cd web && npm run dev`，Vite 会把 `/api` 代理到 8787。控制台覆盖状态、推荐、评估、酒店入库/预订导入/残差训练、运行设置；设置页只写可编辑覆盖，存储、数据库路径和供应商凭据仍由环境变量控制。
+
 `estimate` 默认按 cutoff 全量重建参数与先验；`evaluate`/`acceptance` 默认也先按自己的 cutoff 重建，避免未来数据泄漏，`--no-estimate` 才复用现有参数。`train-residual` 默认同样先重估参数；`STAYBALANCE_RESIDUAL_MODEL` 指向模型 JSON 时推荐才走残差链，不设置则完全保持阶段 1 排序。
 
 `fixtures/*` 是合成数据，只用于验证管线，不代表真实分布。
@@ -75,6 +89,7 @@ src/staybalance/
 │   └── cli.py
 ├── bootstrap.py         # 组合根：唯一知道具体适配器的地方
 └── config.py            # 环境变量配置
+web/                     # React + Vite 控制台；构建产物由 adapters/web 托管
 ```
 
 依赖方向：`domain` ← `application` ← `adapters`，`bootstrap` 负责装配。核心不 import 适配器。

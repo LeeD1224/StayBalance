@@ -16,7 +16,7 @@
 - CLI：`init`、`ingest`、`import-bookings`、`catalog`、`recommend`、`evaluate`。
 - 16 个阶段 0/1/2 核心自检（unittest，零依赖）。
 
-本阶段**不**包含：PU 负采样、残差模型、两塔模型、在线 HTTP 服务。
+本阶段**不**包含：PU 负采样、残差模型、两塔模型。在线 HTTP 与 Web 控制台在阶段 4 增量补齐，核心不依赖它们。
 
 ## 阶段 1：参数层与属性簇验收（最高优先级）
 
@@ -114,6 +114,8 @@ STAYBALANCE_RESIDUAL_MODEL=/tmp/residual.json \
 
 ## 阶段 4：在线接入与增量更新
 
+状态：HTTP 入站、`/api/v1` API、静态托管的 Web 控制台已实现；事件驱动异步更新、按 booking_id 幂等、灰度与 P99 监控仍未实现，因此验收门未通过。
+
 ### 步骤
 
 1. 增加 HTTP 入站适配器（FastAPI/ASGI 等），只调用 application 服务；不复制业务逻辑。
@@ -160,7 +162,8 @@ STAYBALANCE_RESIDUAL_MODEL=/tmp/residual.json \
 
 ## 当前阶段的运行边界
 
-- 未安装任何第三方包；仅运行标准库 unittest（全部 16 项核心自检）与 CLI 冒烟。
+- Python 核心未安装第三方包；标准库 unittest（16 项核心自检）与 CLI/HTTP 冒烟均通过。前端依赖只存在于 `web/node_modules`。
+- 前端构建后由同一个 Python 进程托管；Web 控制台覆盖状态、推荐、评估、入库/预订导入/残差训练与可编辑设置覆盖。前端依赖只在 `web/`，核心 Python 仍零第三方依赖。
 - 阶段 2 已能训练、保存、加载残差模型并接入推荐；不设置 `STAYBALANCE_RESIDUAL_MODEL` 时完全回滚到阶段 1 排序。
 - 未运行 `estimate`/`evaluate` 前，先验是退化的占位先验，`personalized=false` 是正常回退；运行后先验与用户参数来自当前 cutoff 前的历史。
-- 样本数据是合成的；任何指标都不能外推到真实业务。阶段 1 与阶段 2 验收门均未通过。
+- 样本数据是合成的；任何指标都不能外推到真实业务。阶段 1、2、4 验收门均未通过。

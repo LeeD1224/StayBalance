@@ -16,3 +16,8 @@ def parse_iso(value: str) -> datetime:
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     return as_naive_utc(datetime.fromisoformat(text))
+
+
+def iso_z(value: datetime) -> str:
+    """UTC naive -> ISO-8601 with explicit Z."""
+    return as_naive_utc(value).isoformat(timespec="seconds") + "Z"
