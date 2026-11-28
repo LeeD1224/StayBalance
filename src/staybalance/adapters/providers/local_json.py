@@ -33,9 +33,17 @@ class LocalJsonProvider:
         ]
         hotels = [hotel for hotel in hotels if hotel.destination_id == query.destination_id]
         if query.price_min is not None:
-            hotels = [h for h in hotels if h.price is not None and h.price >= query.price_min]
+            hotels = [
+                h
+                for h in hotels
+                if h.price_med is not None and h.price_med >= query.price_min
+            ]
         if query.price_max is not None:
-            hotels = [h for h in hotels if h.price is not None and h.price <= query.price_max]
+            hotels = [
+                h
+                for h in hotels
+                if h.price_med is not None and h.price_med <= query.price_max
+            ]
         if query.stars:
             wanted = set(query.stars)
             hotels = [h for h in hotels if h.star is not None and int(round(h.star)) in wanted]

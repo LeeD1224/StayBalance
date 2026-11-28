@@ -16,7 +16,7 @@ class LinearWtpRanker:
             hotel = hotels.get(candidate.hotel_id)
             if hotel is None:
                 continue
-            price_percentile = ctx.stats.price_percentile(hotel.price)
+            price_percentile = ctx.stats.price_percentile(hotel.price_med)
             breakdown = score(
                 ctx.features_by_hotel.get(hotel.hotel_id, {}),
                 ctx.wtp,

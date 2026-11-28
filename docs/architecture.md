@@ -35,7 +35,7 @@ flowchart TB
 
 | 模块 | 职责 | 关键约束 |
 |---|---|---|
-| `domain/models.py` | `Hotel`、`Booking`、`DestinationStats`、分位计算 | 目的地内分位；mid-rank ECDF |
+| `domain/models.py` | `Hotel`、`Booking`、`DestinationStats`、分位计算 | 价格三属性 `price_min/med/max`；布尔三态；目的地内分位；mid-rank ECDF |
 | `domain/features.py` | 11 维二值属性向量、簇签名 | 连续值按目的地内分位离散 |
 | `domain/destination_typing.py` | 目的地统计、价格中位数、类型标签 | 固定切点，增量入库不漂移 |
 | `domain/params.py` | 正态共轭更新、群体先验、收缩解析、个性化判定 | 后验方差未显著下降则回退先验 |
@@ -66,6 +66,7 @@ flowchart TB
 3. 每页立即 `upsert_hotels`，写入新游标；达到预算或供应商无下一页时停止。
 4. 下次执行从断点继续；重复拉取不会产生重复行。
 5. 入库后由下次命令重建 `Catalog`。
+6. SQLite 初始化时自动把旧 `hotels.price` 迁移为 `price_med`，并补齐 `price_min` / `price_max`；已有三属性列不重写。
 
 时间约定：适配器边界统一归一为 **UTC naive**（`timeutil.parse_iso`），CSV/CLI 的 `Z` 或带偏移时间会被转换；避免 aware/naive 混用导致切分比较异常。
 

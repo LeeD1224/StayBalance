@@ -265,7 +265,7 @@ class WtpEstimator:
             features=tuple(
                 features.get(name, 0.0) for name in self._config.feature_names
             ),
-            price_percentile=stats.price_percentile(hotel.price),
+            price_percentile=stats.price_percentile(hotel.price_med),
         )
 
     def _build_prior(

@@ -27,7 +27,7 @@ def compute_destination_stats(hotels: Iterable[Hotel]) -> dict[str, DestinationS
 
     result: dict[str, DestinationStats] = {}
     for destination_id, items in grouped.items():
-        prices = tuple(sorted(h.price for h in items if h.price is not None))
+        prices = tuple(sorted(h.price_med for h in items if h.price_med is not None))
         ratings = tuple(sorted(h.rating for h in items if h.rating is not None))
         distances = tuple(sorted(h.distance_km for h in items if h.distance_km is not None))
         result[destination_id] = DestinationStats(

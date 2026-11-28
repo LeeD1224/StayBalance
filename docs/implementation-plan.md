@@ -8,13 +8,14 @@
 
 - 六边形分层与端口/适配器接线。
 - 酒店规范字段、目的地统计、固定切点类型。
+- 价格三属性（`price_min/med/max`）与布尔三态（unknown 不等于 false）。
 - 11 维属性向量、属性簇召回、线性 WTP 打分与贡献拆解。
 - 分页/可续传/带预算的入库；SQLite 与内存存储。
 - 通用 HTTP JSON provider + 字段映射；本地 JSON provider。
 - 预订观测的参数后验更新契约。
 - 时间切分 + 分桶 NDCG@10 离线评估。
 - CLI：`init`、`ingest`、`import-bookings`、`catalog`、`recommend`、`evaluate`。
-- 16 个阶段 0/1/2 核心自检（unittest，零依赖）。
+- 22 个阶段 0/1/2 核心自检（unittest，零依赖）。
 
 本阶段**不**包含：PU 负采样、残差模型、两塔模型。在线 HTTP 与 Web 控制台在阶段 4 增量补齐，核心不依赖它们。
 

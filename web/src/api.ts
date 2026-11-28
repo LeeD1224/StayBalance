@@ -84,6 +84,9 @@ export interface RecommendationItem {
   hotel_id: string;
   name: string;
   price: number | null;
+  price_min: number | null;
+  price_med: number | null;
+  price_max: number | null;
   star: number | null;
   score: number;
   price_percentile: number;

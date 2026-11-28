@@ -250,7 +250,7 @@ class ResidualTrainer:
             wtp, alpha, _ = context_cache[cache_key]
 
             chosen_features = self._catalog.features_by_hotel.get(hotel.hotel_id, {})
-            chosen_percentile = stats.price_percentile(hotel.price)
+            chosen_percentile = stats.price_percentile(hotel.price_med)
             chosen_score = score(chosen_features, wtp, alpha, chosen_percentile).total
             examples.append(
                 _TrainingExample(
@@ -294,7 +294,7 @@ class ResidualTrainer:
                 candidate_features = self._catalog.features_by_hotel.get(
                     candidate.hotel_id, {}
                 )
-                candidate_percentile = stats.price_percentile(candidate.price)
+                candidate_percentile = stats.price_percentile(candidate.price_med)
                 candidate_score = score(
                     candidate_features, wtp, alpha, candidate_percentile
                 ).total
@@ -343,7 +343,7 @@ class ResidualRanker:
                     wtp=ctx.wtp,
                     alpha=ctx.alpha,
                     features=ctx.features_by_hotel.get(hotel.hotel_id, {}),
-                    price_percentile=ctx.stats.price_percentile(hotel.price),
+                    price_percentile=ctx.stats.price_percentile(hotel.price_med),
                     destination_type=ctx.destination_type,
                     feature_names=self.model.feature_names,
                     type_labels=self.model.type_labels,

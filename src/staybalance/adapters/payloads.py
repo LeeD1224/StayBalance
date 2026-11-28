@@ -51,7 +51,10 @@ def recommend_payload(app: "App", result: "RecommendationResult") -> dict[str, A
             {
                 "hotel_id": item.hotel_id,
                 "name": hotel.name if hotel else "",
-                "price": hotel.price if hotel else None,
+                "price": hotel.price_med if hotel else None,
+                "price_min": hotel.price_min if hotel else None,
+                "price_med": hotel.price_med if hotel else None,
+                "price_max": hotel.price_max if hotel else None,
                 "star": hotel.star if hotel else None,
                 "score": round(item.score, 6),
                 "price_percentile": round(item.price_percentile, 4),

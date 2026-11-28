@@ -17,7 +17,9 @@ class Hotel:
     hotel_id: str
     destination_id: str
     name: str = ""
-    price: float | None = None
+    price_min: float | None = None
+    price_med: float | None = None
+    price_max: float | None = None
     star: float | None = None
     rating: float | None = None
     brand: str | None = None
@@ -42,7 +44,10 @@ class Booking:
 
 @dataclass(frozen=True)
 class DestinationStats:
-    """单个目的地的可计算统计量。prices/ratings/distances 必须已排序。"""
+    """单个目的地的可计算统计量。prices/ratings/distances 必须已排序。
+
+    prices 只收有效 price_med；price_min/max 只用于价格带/过滤。
+    """
 
     destination_id: str
     prices: tuple[float, ...] = ()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 import unittest
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from staybalance.adapters.providers.http_json import FieldMap, _hotel_from_item
 from staybalance.adapters.storage.memory import MemoryStore
 from staybalance.adapters.storage.sqlite import SqliteStore
 from staybalance.application.acceptance import alpha_drift_report
@@ -54,7 +56,9 @@ def hotel(
     return Hotel(
         hotel_id=hotel_id,
         destination_id=destination_id,
-        price=price,
+        price_min=price,
+        price_med=price,
+        price_max=price,
         star=star,
         rating=rating,
         brand=brand,
@@ -126,6 +130,53 @@ class DomainTests(unittest.TestCase):
         )
         self.assertEqual(recall_at_k(["a", "b"], {"b"}, k=2), 1.0)
         self.assertEqual(recall_at_k(["a"], {"b"}, k=10), 0.0)
+
+
+class ProviderTests(unittest.TestCase):
+    def test_price_trio_prefers_explicit_and_falls_back_once(self) -> None:
+        fm = FieldMap()
+        explicit = _hotel_from_item(
+            {
+                "hotel_id": "h1",
+                "price_min": 80,
+                "price_med": 100,
+                "price_max": 130,
+                "price": 999,
+            },
+            fm,
+            "d",
+        )
+        self.assertEqual(
+            (explicit.price_min, explicit.price_med, explicit.price_max),
+            (80.0, 100.0, 130.0),
+        )
+
+        fallback = _hotel_from_item({"hotel_id": "h2", "price": "99.5"}, fm, "d")
+        self.assertEqual(
+            (fallback.price_min, fallback.price_med, fallback.price_max),
+            (99.5, 99.5, 99.5),
+        )
+
+        incomplete = _hotel_from_item(
+            {"hotel_id": "h3", "price_min": 80, "price_med": 100}, fm, "d"
+        )
+        self.assertEqual(
+            (incomplete.price_min, incomplete.price_med, incomplete.price_max),
+            (None, None, None),
+        )
+
+    def test_unknown_boolean_stays_unknown(self) -> None:
+        hotel = _hotel_from_item(
+            {
+                "hotel_id": "h1",
+                "free_cancellation": "mystery",
+                "breakfast": "false",
+            },
+            FieldMap(),
+            "d",
+        )
+        self.assertIsNone(hotel.free_cancellation)
+        self.assertIs(hotel.breakfast, False)
 
 
 class PipelineTests(unittest.TestCase):
@@ -460,7 +511,9 @@ class SqliteTests(unittest.TestCase):
                     Hotel(
                         "h1",
                         "d1",
-                        price=99.5,
+                        price_min=90.0,
+                        price_med=99.5,
+                        price_max=120.0,
                         star=4,
                         rating=8.4,
                         brand="X",
@@ -469,7 +522,17 @@ class SqliteTests(unittest.TestCase):
                     )
                 ]
             )
-            expected = hotel("h1", "d1", price=99.5, star=4.0, rating=8.4)
+            expected = Hotel(
+                "h1",
+                "d1",
+                price_min=90.0,
+                price_med=99.5,
+                price_max=120.0,
+                star=4.0,
+                rating=8.4,
+                free_cancellation=True,
+                breakfast=False,
+            )
             store.put_params(
                 ContextParams(
                     "u1",
@@ -491,8 +554,12 @@ class SqliteTests(unittest.TestCase):
             loaded = store.get_hotel("h1")
             assert loaded is not None
             self.assertEqual(loaded.hotel_id, "h1")
-            self.assertEqual(loaded.price, 99.5)
+            self.assertEqual(
+                (loaded.price_min, loaded.price_med, loaded.price_max),
+                (90.0, 99.5, 120.0),
+            )
             self.assertEqual(loaded.free_cancellation, expected.free_cancellation)
+            self.assertIs(loaded.breakfast, False)
 
             params = store.get_params("u1", "tier_low")
             assert params is not None
@@ -503,6 +570,42 @@ class SqliteTests(unittest.TestCase):
             assert prior is not None
             self.assertAlmostEqual(prior.alpha.mean, 0.4)
             self.assertAlmostEqual(prior.cluster_weights["star_4|chain_brand"], 0.7)
+
+    def test_migrates_legacy_single_price_column(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.db"
+            connection = sqlite3.connect(path)
+            connection.executescript(
+                """
+                CREATE TABLE hotels (
+                    hotel_id TEXT PRIMARY KEY,
+                    destination_id TEXT NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    price REAL,
+                    star REAL,
+                    rating REAL,
+                    brand TEXT,
+                    free_cancellation INTEGER,
+                    breakfast INTEGER,
+                    distance_km REAL,
+                    raw_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT
+                );
+                INSERT INTO hotels (hotel_id, destination_id, price)
+                VALUES ('old', 'd1', 123.0);
+                """
+            )
+            connection.commit()
+            connection.close()
+
+            store = SqliteStore(path)
+            store.init_schema()
+            loaded = store.get_hotel("old")
+            assert loaded is not None
+            self.assertEqual(
+                (loaded.price_min, loaded.price_med, loaded.price_max),
+                (123.0, 123.0, 123.0),
+            )
 
 
 if __name__ == "__main__":

@@ -32,7 +32,10 @@ class FieldMap:
     hotel_id: str = "hotel_id"
     destination_id: str | None = "destination_id"
     name: str = "name"
-    price: str = "price"
+    price: str | None = "price"
+    price_min: str | None = "price_min"
+    price_med: str | None = "price_med"
+    price_max: str | None = "price_max"
     star: str = "star"
     rating: str = "rating"
     brand: str = "brand"
@@ -92,20 +95,75 @@ def _to_float(value: Any) -> float | None:
         return None
 
 
+_TRUE_VALUES = {
+    "true",
+    "1",
+    "yes",
+    "y",
+    "free",
+    "included",
+    "free cancellation",
+    "free_cancellation",
+}
+_FALSE_VALUES = {
+    "false",
+    "0",
+    "no",
+    "n",
+    "paid",
+    "not included",
+    "excluded",
+    "not free",
+    "non-refundable",
+    "non_refundable",
+}
+
+
 def _to_bool(value: Any) -> bool | None:
+    """三态布尔：无法识别的值返回 None（unknown），不能当 false。"""
     if value is None or value == "":
         return None
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
-        return value != 0
-    return str(value).strip().lower() in {"true", "1", "yes", "y", "free", "included"}
+        if value == 1:
+            return True
+        if value == 0:
+            return False
+        return None
+    text = str(value).strip().lower()
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    return None
 
 
 def _to_str(value: Any) -> str | None:
     if value is None or value == "":
         return None
     return str(value)
+
+
+def _price_trio(item: Mapping[str, Any], fm: FieldMap) -> tuple[
+    float | None, float | None, float | None
+]:
+    """显式三属性优先；不完整/非法时退回单价格；仍缺失则整体 unknown。"""
+    explicit = (
+        _to_float(_json_path(item, fm.price_min)),
+        _to_float(_json_path(item, fm.price_med)),
+        _to_float(_json_path(item, fm.price_max)),
+    )
+    if (
+        all(value is not None for value in explicit)
+        and 0 < explicit[0] <= explicit[1] <= explicit[2]
+    ):
+        return explicit
+
+    fallback = _to_float(_json_path(item, fm.price))
+    if fallback is not None and fallback > 0:
+        return fallback, fallback, fallback
+    return None, None, None
 
 
 def _hotel_from_item(item: Mapping[str, Any], fm: FieldMap, fallback_destination: str) -> Hotel:
@@ -115,11 +173,14 @@ def _hotel_from_item(item: Mapping[str, Any], fm: FieldMap, fallback_destination
     destination_id = _to_str(_json_path(item, fm.destination_id)) if fm.destination_id else None
     raw: Any = _json_path(item, fm.updated_at) if fm.updated_at else None
     updated_at = parse_iso(raw) if isinstance(raw, str) and raw else None
+    price_min, price_med, price_max = _price_trio(item, fm)
     return Hotel(
         hotel_id=hotel_id,
         destination_id=destination_id or fallback_destination,
         name=_to_str(_json_path(item, fm.name)) or "",
-        price=_to_float(_json_path(item, fm.price)),
+        price_min=price_min,
+        price_med=price_med,
+        price_max=price_max,
         star=_to_float(_json_path(item, fm.star)),
         rating=_to_float(_json_path(item, fm.rating)),
         brand=_to_str(_json_path(item, fm.brand)),

@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS hotels (
     hotel_id TEXT PRIMARY KEY,
     destination_id TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
-    price REAL,
+    price_min REAL,
+    price_med REAL,
+    price_max REAL,
     star REAL,
     rating REAL,
     brand TEXT,
@@ -148,6 +150,28 @@ def _dt_from_db(value: str | None) -> datetime | None:
     return parse_iso(value) if value else None
 
 
+def _migrate_hotels(connection: sqlite3.Connection) -> None:
+    """把旧版单价格列迁移到三属性；新库无操作。"""
+    columns = {
+        row["name"] for row in connection.execute("PRAGMA table_info(hotels)")
+    }
+    if "price_med" not in columns and "price" in columns:
+        connection.execute("ALTER TABLE hotels RENAME COLUMN price TO price_med")
+        columns.remove("price")
+        columns.add("price_med")
+    for name in ("price_min", "price_med", "price_max"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE hotels ADD COLUMN {name} REAL")
+    connection.execute(
+        """
+        UPDATE hotels
+        SET price_min = price_med, price_max = price_med
+        WHERE price_med IS NOT NULL
+          AND (price_min IS NULL OR price_max IS NULL)
+        """
+    )
+
+
 class SqliteStore:
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
@@ -167,6 +191,7 @@ class SqliteStore:
         parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.executescript(SCHEMA)
+            _migrate_hotels(connection)
 
     # HotelRepository
     def upsert_hotels(self, hotels: Sequence[Hotel]) -> int:
@@ -175,7 +200,9 @@ class SqliteStore:
                 h.hotel_id,
                 h.destination_id,
                 h.name,
-                h.price,
+                h.price_min,
+                h.price_med,
+                h.price_max,
                 h.star,
                 h.rating,
                 h.brand,
@@ -191,13 +218,16 @@ class SqliteStore:
             connection.executemany(
                 """
                 INSERT INTO hotels (
-                    hotel_id, destination_id, name, price, star, rating, brand,
-                    free_cancellation, breakfast, distance_km, raw_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    hotel_id, destination_id, name, price_min, price_med, price_max,
+                    star, rating, brand, free_cancellation, breakfast, distance_km,
+                    raw_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(hotel_id) DO UPDATE SET
                     destination_id=excluded.destination_id,
                     name=excluded.name,
-                    price=excluded.price,
+                    price_min=excluded.price_min,
+                    price_med=excluded.price_med,
+                    price_max=excluded.price_max,
                     star=excluded.star,
                     rating=excluded.rating,
                     brand=excluded.brand,
@@ -216,7 +246,9 @@ class SqliteStore:
             hotel_id=row["hotel_id"],
             destination_id=row["destination_id"],
             name=row["name"],
-            price=row["price"],
+            price_min=row["price_min"],
+            price_med=row["price_med"],
+            price_max=row["price_max"],
             star=row["star"],
             rating=row["rating"],
             brand=row["brand"],
