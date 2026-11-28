@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Sequence
 
+from staybalance.domain.features import FEATURE_NAMES
 from staybalance.domain.models import Booking, Hotel
 from staybalance.domain.params import ContextParams, GroupPrior, NormalPosterior
 from staybalance.timeutil import as_naive_utc, parse_iso
@@ -107,6 +108,8 @@ def _prior_payload(prior: GroupPrior) -> str:
             "wtp": {name: _posterior_payload(p) for name, p in prior.wtp.items()},
             "alpha": _posterior_payload(prior.alpha),
             "cluster_weights": dict(prior.cluster_weights),
+            "observations": prior.observations,
+            "feature_names": list(prior.feature_names),
         },
         ensure_ascii=False,
     )
@@ -114,6 +117,7 @@ def _prior_payload(prior: GroupPrior) -> str:
 
 def _prior_from_payload(payload: str) -> GroupPrior:
     data = json.loads(payload)
+    feature_names = data.get("feature_names")
     return GroupPrior(
         destination_type=data["destination_type"],
         wtp={name: _posterior_from_payload(p) for name, p in data["wtp"].items()},
@@ -121,6 +125,10 @@ def _prior_from_payload(payload: str) -> GroupPrior:
         cluster_weights={
             sig: float(weight) for sig, weight in data["cluster_weights"].items()
         },
+        observations=int(data.get("observations", 0)),
+        feature_names=(
+            tuple(feature_names) if feature_names is not None else FEATURE_NAMES
+        ),
     )
 
 
@@ -341,6 +349,10 @@ class SqliteStore:
             ).fetchall()
         return [_params_from_payload(row["payload"]) for row in rows]
 
+    def clear_params(self) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM user_params")
+
     # PriorRepository
     def get_prior(self, destination_type: str) -> GroupPrior | None:
         with self._connect() as connection:
@@ -362,6 +374,10 @@ class SqliteStore:
                 """,
                 (prior.destination_type, _prior_payload(prior), _now()),
             )
+
+    def clear_priors(self) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM group_priors")
 
     # CheckpointStore
     def get_checkpoint(self, key: str) -> str | None:

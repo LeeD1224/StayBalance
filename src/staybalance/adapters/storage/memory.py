@@ -65,12 +65,18 @@ class MemoryStore:
     def params_for_user(self, user_id: str) -> list[ContextParams]:
         return [p for (uid, _), p in sorted(self._params.items()) if uid == user_id]
 
+    def clear_params(self) -> None:
+        self._params.clear()
+
     # PriorRepository
     def get_prior(self, destination_type: str) -> GroupPrior | None:
         return self._priors.get(destination_type)
 
     def put_prior(self, prior: GroupPrior) -> None:
         self._priors[prior.destination_type] = prior
+
+    def clear_priors(self) -> None:
+        self._priors.clear()
 
     # CheckpointStore
     def get_checkpoint(self, key: str) -> str | None:

@@ -17,12 +17,14 @@ from staybalance.adapters.providers.local_json import LocalJsonProvider
 from staybalance.adapters.storage.memory import MemoryStore
 from staybalance.adapters.storage.sqlite import SqliteStore
 from staybalance.application.catalog import Catalog
+from staybalance.application.estimation import EstimatorConfig, WtpEstimator
 from staybalance.application.evaluation import OfflineEvaluator
 from staybalance.application.ingest import HotelIngestionService
 from staybalance.application.ports import HotelProvider, Store
 from staybalance.application.ranking import LinearWtpRanker
 from staybalance.application.recall import AttributeClusterRecall
 from staybalance.application.recommend import RecommendationService
+from staybalance.application.residual import ResidualRanker
 from staybalance.config import Settings
 
 
@@ -33,6 +35,7 @@ class App:
     catalog: Catalog
     provider: HotelProvider | None
     ingestion: HotelIngestionService | None
+    estimator: WtpEstimator
     recommender: RecommendationService
     evaluator: OfflineEvaluator
 
@@ -88,12 +91,24 @@ def build_app(settings: Settings | None = None, *, with_provider: bool = True) -
         labels=settings.type_labels,
         unknown_label=settings.unknown_type_label,
     )
+    adjusters = ()
+    if settings.residual_model_path:
+        adjusters = (ResidualRanker.load(settings.residual_model_path),)
     recommender = RecommendationService(
         store,
         store,
         AttributeClusterRecall(),
         LinearWtpRanker(),
         min_variance_reduction=settings.min_variance_reduction,
+        adjusters=adjusters,
+    )
+    baseline = RecommendationService(
+        store,
+        store,
+        AttributeClusterRecall(),
+        LinearWtpRanker(),
+        min_variance_reduction=settings.min_variance_reduction,
+        personalize=False,
     )
     ingestion = (
         HotelIngestionService(
@@ -107,12 +122,30 @@ def build_app(settings: Settings | None = None, *, with_provider: bool = True) -
         if provider is not None
         else None
     )
+    estimator = WtpEstimator(
+        store,
+        store,
+        store,
+        catalog,
+        config=EstimatorConfig(
+            feature_names=settings.estimator_features,
+            max_alternatives=settings.estimator_max_alternatives,
+            l2=settings.estimator_l2,
+            max_iterations=settings.estimator_max_iterations,
+            tolerance=settings.estimator_tolerance,
+            min_user_choice_sets=settings.estimator_min_user_choices,
+            prior_var_floor=settings.estimator_prior_var_floor,
+            min_variance_reduction=settings.min_variance_reduction,
+            random_seed=settings.estimator_random_seed,
+        ),
+    )
     return App(
         settings=settings,
         store=store,
         catalog=catalog,
         provider=provider,
         ingestion=ingestion,
+        estimator=estimator,
         recommender=recommender,
-        evaluator=OfflineEvaluator(recommender, store, catalog),
+        evaluator=OfflineEvaluator(recommender, store, catalog, baseline=baseline),
     )

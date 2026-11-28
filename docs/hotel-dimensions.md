@@ -50,7 +50,7 @@
 
 | 特征 | 规则 | 归一化范围 |
 |---|---|---|
-| `star_1_2`, `star_3`, `star_4`, `star_5` | 星级四舍五入后 one-hot | 目的地无关 |
+| `star_1_2`, `star_3`, `star_4`, `star_5` | 星级四舍五入（.5 向上）后 one-hot | 目的地无关 |
 | `rating_top_quartile` | `rating ≥ P75`（目的地内） | 目的地内 |
 | `rating_bottom_quartile` | `rating ≤ P25`（目的地内） | 目的地内 |
 | `chain_brand` | `brand` 非空 | 目的地无关 |
@@ -106,8 +106,8 @@ price_percentile(j | d) = mid-rank ECDF(目的地 d 的已入库酒店价格, pr
 ### 5.3 数据量与成本控制
 
 1. **分窗拉取**：按城市/行政区/商圈逐窗入库，禁止请求全区全量。
-2. **单次预算**：`max_pages`、`max_hotels` 强制上限，超限返回 `exhausted=false` 与游标。
-3. **断点续传**：checkpoint 以 `hotels:<destination_id>` 为键保存游标；任务中断后从游标继续。
+2. **单次预算**：`max_pages`、`max_hotels` 控制单次成本；`max_pages` 为硬上限，`max_hotels` 按整页计数，最后一页可能超出至多 `page_size-1` 条。超限返回 `exhausted=false` 与游标，避免截断分页导致漏数据。
+3. **断点续传**：checkpoint 以 `hotels:<destination_id>` 为基线键，带筛选条件时追加 `min/max/stars/since` 指纹；不同筛选任务不会错误复用彼此的游标。任务中断后从游标继续。
 4. **增量优先**：日常同步传 `updated_since`；全量重建仅在维度变更时执行。
 5. **幂等**：`hotel_id` 为主键，重复拉取只更新不新增。
 6. **限流与重试**：适配器对 5xx/429 指数退避重试；4xx 直接失败，避免无效重试放大成本。

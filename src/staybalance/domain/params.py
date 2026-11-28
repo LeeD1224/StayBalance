@@ -1,7 +1,7 @@
 """用户 × 目的地类型的参数容器与分层收缩原语。
 
-估计器（多阶段离散选择 / BayesRec 路径）不在本层实现：它产出的
-PreferenceObservation 通过 application.updates 写入这里定义的后验。
+批量估计器在 application.estimation 直接写入这类参数；在线单条预订
+通过 PreferenceObservation 调用 application.updates 做共轭更新。
 本层只保证：正态共轭更新、稀疏时回退群体先验、簇频次计数。
 """
 
@@ -46,6 +46,8 @@ class GroupPrior:
     wtp: Mapping[str, NormalPosterior]
     alpha: NormalPosterior
     cluster_weights: Mapping[str, float]
+    observations: int = 0
+    feature_names: tuple[str, ...] = FEATURE_NAMES
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,7 @@ def neutral_prior(
         wtp=wtp,
         alpha=NormalPosterior(mean=alpha_mean, var=alpha_sd**2),
         cluster_weights={},
+        feature_names=tuple(feature_names),
     )
 
 

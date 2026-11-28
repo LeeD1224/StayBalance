@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Mapping
 
 from .models import DestinationStats, Hotel, quantile
@@ -29,7 +30,7 @@ def build_features(hotel: Hotel, stats: DestinationStats) -> dict[str, float]:
     values = dict.fromkeys(FEATURE_NAMES, 0.0)
 
     if hotel.star is not None:
-        star = max(1, min(5, int(round(hotel.star))))
+        star = max(1, min(5, int(math.floor(hotel.star + 0.5))))
         values["star_1_2" if star <= 2 else f"star_{star}"] = 1.0
 
     if hotel.rating is not None and stats.ratings:

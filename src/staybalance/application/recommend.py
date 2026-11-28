@@ -46,6 +46,7 @@ class RecommendationService:
         adjusters: Sequence[RankAdjuster] = (),
         min_variance_reduction: float = 0.1,
         candidate_limit: int | None = None,
+        personalize: bool = True,
     ) -> None:
         self._params = params_repo
         self._priors = prior_repo
@@ -54,6 +55,7 @@ class RecommendationService:
         self._adjusters = tuple(adjusters)
         self._min_variance_reduction = min_variance_reduction
         self._candidate_limit = candidate_limit
+        self._personalize = personalize
 
     def recommend(
         self,
@@ -76,7 +78,11 @@ class RecommendationService:
             )
 
         prior = self._priors.get_prior(destination_type) or neutral_prior(destination_type)
-        params = self._params.get_params(user_id, destination_type)
+        params = (
+            self._params.get_params(user_id, destination_type)
+            if self._personalize
+            else None
+        )
         personalized = has_personal_signal(
             params, prior, min_variance_reduction=self._min_variance_reduction
         )

@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from staybalance.adapters.storage.memory import MemoryStore
 from staybalance.adapters.storage.sqlite import SqliteStore
+from staybalance.application.acceptance import alpha_drift_report
 from staybalance.application.catalog import Catalog
 from staybalance.application.evaluation import OfflineEvaluator
 from staybalance.application.ingest import HotelIngestionService
@@ -17,9 +18,15 @@ from staybalance.application.ports import HotelPage, HotelQuery
 from staybalance.application.ranking import LinearWtpRanker
 from staybalance.application.recall import AttributeClusterRecall
 from staybalance.application.recommend import RecommendationService
+from staybalance.application.residual import (
+    ResidualRanker,
+    ResidualTrainingConfig,
+    ResidualTrainer,
+    residual_vector,
+)
 from staybalance.application.updates import PreferenceObservation, PreferenceUpdateService
 from staybalance.domain.destination_typing import assign_type_labels, compute_destination_stats
-from staybalance.domain.features import build_features
+from staybalance.domain.features import FEATURE_NAMES, build_features
 from staybalance.domain.metrics import ndcg_at_k, recall_at_k
 from staybalance.domain.models import Booking, DestinationStats, Hotel, ecdf
 from staybalance.domain.params import (
@@ -29,6 +36,8 @@ from staybalance.domain.params import (
     has_personal_signal,
     is_informative,
     neutral_prior,
+    resolve_alpha,
+    resolve_wtp,
 )
 
 
@@ -215,6 +224,230 @@ class PipelineTests(unittest.TestCase):
         bucket = next(item for item in report.buckets if item.label == "1-3")
         self.assertEqual(bucket.cases, 1)
         self.assertGreaterEqual(report.overall_ndcg, 0.0)
+
+
+class AcceptanceTests(unittest.TestCase):
+    def test_comparison_uses_same_cases_and_group_prior_baseline(self) -> None:
+        store = MemoryStore()
+        hotels = [
+            hotel("h1", "d1", price=100.0, star=3.0, rating=7.0),
+            hotel("h2", "d1", price=200.0, star=4.0, rating=9.0),
+        ]
+        store.upsert_hotels(hotels)
+        catalog = Catalog.build(hotels, cutoffs=(150.0,), labels=("low", "high"))
+        destination_type = catalog.type_by_destination["d1"]
+        prior = neutral_prior(destination_type)
+        store.put_prior(prior)
+        store.put_params(
+            ContextParams(
+                user_id="u1",
+                destination_type=destination_type,
+                wtp={"star_4": NormalPosterior(mean=1.0, var=0.01)},
+                alpha=NormalPosterior(mean=0.0, var=0.01),
+                cluster_freq={},
+            )
+        )
+        store.upsert_bookings(
+            [
+                Booking("b1", "u1", "h1", "d1", 100.0, datetime(2025, 1, 10)),
+                Booking("b2", "u1", "h2", "d1", 200.0, datetime(2025, 2, 10)),
+            ]
+        )
+
+        def recommender(*, personalize: bool) -> RecommendationService:
+            return RecommendationService(
+                store,
+                store,
+                AttributeClusterRecall(),
+                LinearWtpRanker(),
+                personalize=personalize,
+            )
+
+        evaluator = OfflineEvaluator(
+            recommender(personalize=True),
+            store,
+            catalog,
+            baseline=recommender(personalize=False),
+        )
+        comparison = evaluator.compare(datetime(2025, 1, 20), k=10)
+        self.assertEqual(comparison.cases, 1)
+        self.assertEqual(comparison.personalized.cases, 1)
+        bucket = next(item for item in comparison.buckets if item.label == "1-3")
+        self.assertEqual(bucket.cases, 1)
+        self.assertGreater(bucket.delta_ndcg, 0.0)
+        self.assertIn("group-prior baseline ignores user parameters", comparison.notes)
+
+    def test_alpha_drift_compares_low_and_high_types(self) -> None:
+        store = MemoryStore()
+        hotels = [
+            hotel("h1", "d-low", price=100.0, star=3.0, rating=8.0),
+            hotel("h2", "d-high", price=400.0, star=4.0, rating=8.0),
+        ]
+        store.upsert_hotels(hotels)
+        catalog = Catalog.build(hotels, cutoffs=(150.0,), labels=("low", "high"))
+        self.assertEqual(catalog.type_by_destination["d-low"], "low")
+        self.assertEqual(catalog.type_by_destination["d-high"], "high")
+
+        low_prior = neutral_prior("low")
+        high_prior = neutral_prior("high")
+        store.put_prior(low_prior)
+        store.put_prior(high_prior)
+        store.put_params(
+            ContextParams(
+                "u1",
+                "low",
+                {"star_4": NormalPosterior(mean=0.0, var=0.01)},
+                NormalPosterior(mean=0.2, var=0.01),
+                {},
+            )
+        )
+        store.put_params(
+            ContextParams(
+                "u1",
+                "high",
+                {"star_4": NormalPosterior(mean=0.0, var=0.01)},
+                NormalPosterior(mean=0.6, var=0.01),
+                {},
+            )
+        )
+        store.upsert_bookings(
+            [Booking("b1", "u1", "h1", "d-low", 100.0, datetime(2025, 1, 10))]
+        )
+
+        report = alpha_drift_report(store, ("low", "high"))
+        self.assertEqual(report.users_with_multiple_types, 1)
+        self.assertEqual(len(report.pairs), 1)
+        self.assertEqual(report.positive_pairs, 1)
+        pair = report.pairs[0]
+        self.assertEqual((pair.low_type, pair.high_type), ("low", "high"))
+        self.assertAlmostEqual(pair.delta, 0.4)
+
+
+class ResidualTests(unittest.TestCase):
+    def test_pu_trainer_learns_synthetic_preference_and_round_trips(self) -> None:
+        store = MemoryStore()
+        hotels = [
+            hotel("good", "d1", price=200.0, star=4.0, rating=9.0),
+            hotel("bad", "d1", price=100.0, star=2.0, rating=6.0),
+        ]
+        store.upsert_hotels(hotels)
+        store.upsert_bookings(
+            [
+                Booking(
+                    "b1",
+                    "u1",
+                    "good",
+                    "d1",
+                    200.0,
+                    datetime(2025, 1, 10),
+                )
+            ]
+        )
+        catalog = Catalog.build(hotels, cutoffs=(150.0,), labels=("low", "high"))
+        config = ResidualTrainingConfig(
+            type_labels=("low", "high"),
+            hidden=4,
+            epochs=200,
+            learning_rate=0.1,
+            negatives_per_booking=1,
+            seed=7,
+        )
+        ranker, report = ResidualTrainer(
+            store, store, store, catalog, config=config
+        ).train(datetime(2025, 6, 1))
+        self.assertEqual(report.examples, 2)
+        self.assertEqual(report.positives, 1)
+        self.assertEqual(report.negatives, 1)
+
+        prior = neutral_prior("high")
+        wtp = resolve_wtp(None, prior, feature_names=FEATURE_NAMES)
+        alpha = resolve_alpha(None, prior)
+        stats = catalog.stats["d1"]
+
+        def vector(hotel_id: str, price: float) -> tuple[float, ...]:
+            return residual_vector(
+                wtp=wtp,
+                alpha=alpha,
+                features=catalog.features_by_hotel[hotel_id],
+                price_percentile=stats.price_percentile(price),
+                destination_type="high",
+                feature_names=FEATURE_NAMES,
+                type_labels=("low", "high"),
+            )
+
+        good = vector("good", 200.0)
+        bad = vector("bad", 100.0)
+        self.assertGreater(ranker.model.predict(good), ranker.model.predict(bad))
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "residual.json"
+            ranker.save(path)
+            loaded = ResidualRanker.load(path)
+        self.assertAlmostEqual(
+            loaded.model.predict(good), ranker.model.predict(good)
+        )
+
+        recommender = RecommendationService(
+            store,
+            store,
+            AttributeClusterRecall(),
+            LinearWtpRanker(),
+            adjusters=(loaded,),
+        )
+        result = recommender.recommend("u1", "d1", catalog, k=10)
+        self.assertEqual(result.applied_adjusters, ("ResidualRanker",))
+        self.assertTrue(result.items)
+        self.assertTrue(
+            all("residual" in item.contributions for item in result.items)
+        )
+
+    def test_pu_weight_penalizes_likely_hidden_positive(self) -> None:
+        store = MemoryStore()
+        hotels = [
+            hotel("chosen", "d1", price=200.0, star=4.0, rating=8.0),
+            hotel("near", "d1", price=200.0, star=4.0, rating=8.0),
+            hotel("far", "d1", price=100.0, star=2.0, rating=4.0),
+        ]
+        store.upsert_hotels(hotels)
+        store.upsert_bookings(
+            [Booking("b1", "u1", "chosen", "d1", 200.0, datetime(2025, 1, 10))]
+        )
+        prior = neutral_prior("high")
+        store.put_prior(prior)
+        store.put_params(
+            ContextParams(
+                user_id="u1",
+                destination_type="high",
+                wtp={
+                    name: NormalPosterior(
+                        mean=2.0 if name == "star_4" else 0.0,
+                        var=0.01 if name == "star_4" else 0.25,
+                    )
+                    for name in FEATURE_NAMES
+                },
+                alpha=NormalPosterior(mean=0.1, var=0.01),
+                cluster_freq={},
+            )
+        )
+        catalog = Catalog.build(hotels, cutoffs=(150.0,), labels=("low", "high"))
+        trainer = ResidualTrainer(
+            store,
+            store,
+            store,
+            catalog,
+            config=ResidualTrainingConfig(
+                type_labels=("low", "high"),
+                hidden=2,
+                epochs=1,
+                negatives_per_booking=2,
+                hard_fraction=1.0,
+            ),
+        )
+        examples, bookings_used = trainer._examples(datetime(2025, 6, 1))
+        self.assertEqual(bookings_used, 1)
+        self.assertEqual([example.label for example in examples], [1.0, 0.0, 0.0])
+        near_weight, far_weight = examples[1].weight, examples[2].weight
+        self.assertLess(near_weight, far_weight)
 
 
 class SqliteTests(unittest.TestCase):

@@ -44,6 +44,26 @@ class HotelIngestionService:
         self._max_pages = max_pages
         self._max_hotels = max_hotels
 
+    @staticmethod
+    def _checkpoint_key(
+        destination_id: str,
+        price_min: float | None,
+        price_max: float | None,
+        stars: tuple[int, ...],
+        updated_since: datetime | None,
+    ) -> str:
+        """Include filters so one query's cursor is never replayed for another."""
+        parts = [destination_id]
+        if price_min is not None:
+            parts.append(f"min={price_min}")
+        if price_max is not None:
+            parts.append(f"max={price_max}")
+        if stars:
+            parts.append("stars=" + ",".join(str(star) for star in sorted(set(stars))))
+        if updated_since is not None:
+            parts.append(f"since={updated_since.isoformat()}")
+        return "hotels:" + ":".join(parts)
+
     def ingest(
         self,
         destination_id: str,
@@ -56,7 +76,9 @@ class HotelIngestionService:
         max_pages: int | None = None,
         max_hotels: int | None = None,
     ) -> IngestReport:
-        checkpoint_key = f"hotels:{destination_id}"
+        checkpoint_key = self._checkpoint_key(
+            destination_id, price_min, price_max, stars, updated_since
+        )
         cursor = (
             self._checkpoints.get_checkpoint(checkpoint_key)
             if resume and self._checkpoints is not None

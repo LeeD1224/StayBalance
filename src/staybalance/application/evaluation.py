@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Sequence
 
 from staybalance.application.catalog import Catalog
 from staybalance.application.ports import BookingRepository
@@ -53,18 +54,99 @@ class EvaluationReport:
     notes: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class ComparisonBucket:
+    label: str
+    cases: int
+    personalized_ndcg: float
+    group_prior_ndcg: float
+    delta_ndcg: float
+    personalized_hit: float
+    group_prior_hit: float
+    delta_hit: float
+    personalized_cases: int
+
+
+@dataclass(frozen=True)
+class EvaluationComparison:
+    cutoff: datetime
+    k: int
+    cases: int
+    personalized: EvaluationReport
+    group_prior: EvaluationReport
+    buckets: tuple[ComparisonBucket, ...]
+    notes: tuple[str, ...]
+
+
 class OfflineEvaluator:
     def __init__(
         self,
         recommender: RecommendationService,
         bookings: BookingRepository,
         catalog: Catalog,
+        baseline: RecommendationService | None = None,
     ) -> None:
         self._recommender = recommender
         self._bookings = bookings
         self._catalog = catalog
+        self._baseline = baseline
 
-    def run(self, cutoff: datetime, k: int = 10) -> EvaluationReport:
+    def run(
+        self,
+        cutoff: datetime,
+        k: int = 10,
+        *,
+        extra_notes: Sequence[str] = (),
+    ) -> EvaluationReport:
+        return self._run(self._recommender, cutoff, k, extra_notes)
+
+    def compare(
+        self,
+        cutoff: datetime,
+        k: int = 10,
+        *,
+        extra_notes: Sequence[str] = (),
+    ) -> EvaluationComparison:
+        """在完全相同的时间切分上对比个性化与群体先验基线。"""
+        if self._baseline is None:
+            raise ValueError("baseline recommender is required for comparison")
+        personalized = self._run(self._recommender, cutoff, k, extra_notes)
+        group_prior = self._run(self._baseline, cutoff, k, extra_notes)
+        baseline_by_label = {bucket.label: bucket for bucket in group_prior.buckets}
+        buckets = tuple(
+            ComparisonBucket(
+                label=bucket.label,
+                cases=bucket.cases,
+                personalized_ndcg=bucket.ndcg,
+                group_prior_ndcg=baseline_by_label[bucket.label].ndcg,
+                delta_ndcg=bucket.ndcg - baseline_by_label[bucket.label].ndcg,
+                personalized_hit=bucket.hit,
+                group_prior_hit=baseline_by_label[bucket.label].hit,
+                delta_hit=bucket.hit - baseline_by_label[bucket.label].hit,
+                personalized_cases=bucket.personalized_cases,
+            )
+            for bucket in personalized.buckets
+        )
+        return EvaluationComparison(
+            cutoff=cutoff,
+            k=k,
+            cases=personalized.cases,
+            personalized=personalized,
+            group_prior=group_prior,
+            buckets=buckets,
+            notes=(
+                *personalized.notes,
+                "group-prior baseline ignores user parameters",
+            ),
+        )
+
+    def _run(
+        self,
+        recommender: RecommendationService,
+        cutoff: datetime,
+        k: int,
+        extra_notes: Sequence[str],
+    ) -> EvaluationReport:
         normalized_cutoff = as_naive_utc(cutoff)
         all_bookings = [b for b in self._bookings.all_bookings() if not b.cancelled]
         history = [
@@ -83,7 +165,7 @@ class OfflineEvaluator:
         for booking in future:
             if booking.hotel_id not in self._catalog.hotels_by_id:
                 continue
-            result = self._recommender.recommend(
+            result = recommender.recommend(
                 booking.user_id, booking.destination_id, self._catalog, k=k
             )
             ranked_ids = [item.hotel_id for item in result.items]
@@ -119,5 +201,6 @@ class OfflineEvaluator:
             notes=(
                 "cancelled bookings excluded",
                 "parameters must be estimated from pre-cutoff history only",
+                *extra_notes,
             ),
         )

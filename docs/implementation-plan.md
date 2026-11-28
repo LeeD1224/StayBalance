@@ -14,36 +14,39 @@
 - 预订观测的参数后验更新契约。
 - 时间切分 + 分桶 NDCG@10 离线评估。
 - CLI：`init`、`ingest`、`import-bookings`、`catalog`、`recommend`、`evaluate`。
-- 12 个核心自检（unittest，零依赖）。
+- 16 个阶段 0/1/2 核心自检（unittest，零依赖）。
 
-本阶段**不**包含：WTP 估计器、PU 负采样、残差模型、两塔模型、在线 HTTP 服务。
+本阶段**不**包含：PU 负采样、残差模型、两塔模型、在线 HTTP 服务。
 
 ## 阶段 1：参数层与属性簇验收（最高优先级）
+
+状态：估计器、群体先验、参数快照、群体均值基线对比、α 漂移报告均已实现；**验收门尚未通过**，缺真实数据审计，以及在真实数据上跑通验收。
 
 ### 步骤
 
 1. **数据审计与字段补齐**
    - 抽样核对目的地、价格口径（含税/币种/晚数）、星级、评分、取消政策、早餐、距离单位。
-   - 确认哪些维度覆盖率足以进入 11 维特征；未达标字段只存 `raw`。
-   - 校准 `STAYBALANCE_TYPE_PRICE_CUTOFFS`，使各类型内有足够目的地与预订量。
-2. **估计器实现**
-   - 按 BayesRec 路径做多阶段离散选择/条件 logit：每次预订在“已订酒店 vs 同目的地未订酒店”上估计属性级 WTP 与价格敏感度。
-   - 输出 `PreferenceObservation`：WTP 向量、α、各自的噪声方差、簇签名。
-   - 输出尺度必须与 `docs/architecture.md` 的打分契约一致；价格比例单位的 WTP 需先换算。
-   - 噪声方差不能手填一个常数；用 Hessian、bootstrap 或分层先验给出可审计的值。
-3. **群体先验**
-   - 在 cutoff 之前的历史上，按目的地类型 × 用户粗分群估计 WTP/α 的均值与超方差。
-   - 写入 `group_priors`；缺失类型继续用退化先验，但要在报告中标注。
-4. **批量回填用户参数**
-   - 用历史预订逐条调用 `PreferenceUpdateService`，构建 cutoff 前参数快照。
-   - 校验：参数只能来自 cutoff 前数据。
-5. **聚类升级判断**
+   - 确认哪些维度覆盖率足以进入 11 维特征;未达标字段只存 `raw`。
+   - 记录酒店 `first_seen` 或保留库存快照,否则增量入库后的负例会把 cutoff 后才出现的酒店泄漏进训练。
+   - 校准 `STAYBALANCE_TYPE_PRICE_CUTOFFS`,使各类型内有足够目的地与预订量。
+2. **估计器实现（已完成：批量版本）**
+   - `domain/choice_model.py` 实现条件 logit：每次预订一个选择集，已订酒店 vs 同目的地确定性抽样的未订酒店；Newton 法 + L2，Hessian 对角给出系数方差。
+   - `application/estimation.py` 按 `(user, destination_type)` 汇总 cutoff 前全部选择集，拟合一次，而不是逐预订拟合；逐预订系数噪声过大且会重复计数。
+   - 价格变量直接用目的地内价格分位；`alpha = max(0, -price_coefficient)`，因此 WTP 的单位就是打分契约里的“属性激活一次带来的分数增量”，无需再做愿付价格比例换算。
+   - `PreferenceObservation` 保留为在线单条更新契约；批量估计器直接产出 `ContextParams`，不逐条调用 `PreferenceUpdateService`。
+3. **群体先验（已完成：仅目的地类型层）**
+   - 按目的地类型汇总用户级系数：均值作为先验均值，用户级估计方差减去平均噪声方差得到超方差，带 floor。
+   - 写入 `group_priors`，同时记录 `observations` 与 `feature_names`；缺失类型继续用退化先验。
+   - 用户粗分群暂未实现，当前等价于 `segment = all`；证据表明分群有增益后再加。
+4. **批量回填用户参数（已完成）**
+   - `estimate` 命令默认按当前 cutoff 清空旧参数/先验后全量重建；`--keep-existing` 可保留。
+   - 用户系数按正态共轭向群体先验收缩，写入 `context_params`；`evaluate` 默认先按自己的 cutoff 重估，避免未来泄漏，`--no-estimate` 才复用现有参数。
+5. **聚类升级判断（未实现）**
    - 统计每目的地簇数与候选覆盖率；超过 20 簇或前 5 簇覆盖 < 60% 时换 k-means/k-medoids。
-6. **离线验收**
-   - 基线 A：目的地类型群体均值直接排序。
-   - 基线 B：线性 WTP + 属性簇召回（不做残差、不做两塔）。
-   - 比较整体与分桶 NDCG@10、Recall@10。
-   - 做 α 情境漂移检查：同一用户在不同价格类型上的 α 是否呈现业务预期方向；若几乎无差异，回查价格分位与估计器识别策略。
+6. **离线验收（已实现，真实数据待跑）**
+   - `application/evaluation.py` 已支持时间切分 + 分桶 NDCG@10/Recall@10，并在同一批评估案例上并排比较个性化方案与群体均值基线。
+   - `application/acceptance.py` 已支持同一用户跨目的地类型的 α 方向性检查；`acceptance` 命令同时输出基线对比、分桶差值和 α 漂移报告。
+   - 合成数据测试只覆盖管线与报告契约；真实数据上的置信区间、配对检验和分桶结论仍待执行。
 
 ### 验收门
 
@@ -54,21 +57,44 @@
 
 ## 阶段 2：PU 感知的残差精排
 
+状态：最小实现已完成，**验收门尚未通过**。合成数据只证明训练与持久化链路可用；稀疏桶增益、负例消融和真实数据回滚尚未验证。
+
 ### 步骤
 
-1. 构造每个正样本的候选集：同目的地、同目的地类型的未预订酒店；禁止跨类型采样。
-2. 负例池分层：属性相似但未选的硬负例、差异较大的弱负例；按当前模型预测动态调权。
-3. 实现 PU 辅助损失与 spy 机制（可参考 PGRM 思路），主任务仍是预订正样本。
-4. 残差模型限容量：2–3 层 MLP 或 FM；输入为用户参数、酒店属性、目的地类型 one-hot；输出只修正线性分数。
-5. 取消记录作为可选辅助任务，损失权重与该任务正样本量挂钩。
-6. 训练/验证严格按时间切分；残差模型也不能见到未来数据。
+1. **候选集（已完成）**
+   - 每个 cutoff 前未取消预订只从同目的地未订酒店采负例；目的地类型由同一目的地目录派生，因而不跨类型采样。
+2. **负例池分层与调权（已完成：简化版）**
+   - 按属性余弦相似度排序，较高相似度进入硬负例池，其余进入弱负例池；硬负例基础权重 1.5，弱负例 1.0。
+   - 以 `positive_prior` 和线性分差估计“隐藏正例”概率，负例权重按该概率下调；这是 SCAR 假设下的 PU 重加权，不是 PGRM 的完整 spy 机制。
+3. **PU 辅助损失与 spy（部分实现）**
+   - 主任务仍是预订正样本的二分类；隐藏正例概率由可配置先验控制，没有单独 spy 样本集或辅助头。
+   - 若真实数据上负例噪声明显，再补 spy 估计 `positive_prior`，不要手工调先验冒充估计。
+4. **残差模型（已完成：单隐层）**
+   - `application/residual.py` 使用一层 tanh 隐层，输入为用户 WTP、酒店属性、α、目的地内价格分位、目的地类型 one-hot；输出经 `residual_scale` 限幅，只加到线性分数上。
+   - `RecommendationService` 通过 `RankAdjuster` 链执行；不配置 `STAYBALANCE_RESIDUAL_MODEL` 时链路为空，排序与阶段 1 完全一致。
+5. **取消记录辅助任务（未实现）**
+   - 当前取消记录只被排除在正样本之外，没有作为辅助任务。
+6. **时间切分（已完成）**
+   - 训练只取 `booked_at < cutoff` 的未取消预订；模型 JSON 持久化，加载后可重复推荐。
+
+### 命令
+
+```bash
+python3 -m staybalance.adapters.cli train-residual \
+  --cutoff 2025-06-01T00:00:00 \
+  --output /tmp/residual.json \
+  --db "$DB"
+STAYBALANCE_RESIDUAL_MODEL=/tmp/residual.json \
+  python3 -m staybalance.adapters.cli recommend \
+  --user u1 --destination dest-alpha --k 3 --db "$DB"
+```
 
 ### 验收门
 
-- 稀疏桶 NDCG@10 较阶段 1 有稳定提升；热用户桶不退化。
-- 关闭残差时结果与阶段 1 完全一致（可回滚）。
-- 负例策略消融：混合负采样 vs 随机负例，至少在稀疏桶有增益。
-- 无未来信息泄漏：特征生成与参数构建都在 cutoff 前完成。
+- 稀疏桶 NDCG@10 较阶段 1 有稳定提升；热用户桶不退化。**未验证**：需真实时间切分数据。
+- 关闭残差时结果与阶段 1 完全一致。**已验证**：不设置模型路径即空修正链。
+- 负例策略消融：混合负采样 vs 随机负例，至少在稀疏桶有增益。**未验证**。
+- 无未来信息泄漏：特征生成与参数构建都在 cutoff 前完成。**已实现**，训练过滤在 `booked_at < cutoff`。
 
 ## 阶段 3：两塔 ANN 补充召回
 
@@ -121,10 +147,20 @@
 | `STAYBALANCE_TYPE_PRICE_CUTOFFS` | `150,300` | 目的地类型价格切点 |
 | `STAYBALANCE_TYPE_LABELS` | `tier_low,tier_mid,tier_high` | 类型标签，数量 = 切点数 + 1 |
 | `STAYBALANCE_MIN_VARIANCE_REDUCTION` | `0.1` | 个性化判定阈值 |
+| `STAYBALANCE_ESTIMATOR_FEATURES` | 11 维全量 | 估计使用的属性维度，逗号分隔；可裁剪 |
+| `STAYBALANCE_ESTIMATOR_MAX_ALTERNATIVES` | `10` | 每个选择集最多候选数；`0` 表示全部 |
+| `STAYBALANCE_ESTIMATOR_L2` | `0.1` | 条件 logit L2 正则 |
+| `STAYBALANCE_ESTIMATOR_MAX_ITERATIONS` | `50` | Newton 最大迭代 |
+| `STAYBALANCE_ESTIMATOR_TOLERANCE` | `1e-6` | Newton 收敛阈值 |
+| `STAYBALANCE_ESTIMATOR_MIN_USER_CHOICES` | `1` | 低于该选择集数的用户直接用群体先验 |
+| `STAYBALANCE_ESTIMATOR_PRIOR_VAR_FLOOR` | `0.01` | 群体超方差下限 |
+| `STAYBALANCE_ESTIMATOR_SEED` | `42` | 负例抽样种子 |
+| `STAYBALANCE_RESIDUAL_MODEL` | 空 | 残差模型 JSON；设置后推荐追加残差修正 |
 | `STAYBALANCE_REQUEST_TIMEOUT` | `15` | 单次请求超时（秒） |
 
 ## 当前阶段的运行边界
 
-- 未安装任何第三方包，未执行构建/编译；仅运行了标准库 unittest 与 CLI 冒烟。
-- 先验是退化的占位先验，`personalized=false` 为常态；阶段 1 完成前，推荐结果只能证明管线连通，不能证明个性化效果。
-- 样本数据是合成的；任何指标都不能外推到真实业务。
+- 未安装任何第三方包；仅运行标准库 unittest（全部 16 项核心自检）与 CLI 冒烟。
+- 阶段 2 已能训练、保存、加载残差模型并接入推荐；不设置 `STAYBALANCE_RESIDUAL_MODEL` 时完全回滚到阶段 1 排序。
+- 未运行 `estimate`/`evaluate` 前，先验是退化的占位先验，`personalized=false` 是正常回退；运行后先验与用户参数来自当前 cutoff 前的历史。
+- 样本数据是合成的；任何指标都不能外推到真实业务。阶段 1 与阶段 2 验收门均未通过。
