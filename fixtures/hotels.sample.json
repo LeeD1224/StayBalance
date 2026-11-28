@@ -1,0 +1,86 @@
+[
+  {
+    "hotel_id": "alpha-budget",
+    "destination_id": "dest-alpha",
+    "name": "Alpha Budget Inn",
+    "price": 88.0,
+    "star": 2.0,
+    "rating": 7.1,
+    "brand": null,
+    "free_cancellation": true,
+    "breakfast": false,
+    "distance_km": 3.2
+  },
+  {
+    "hotel_id": "alpha-express",
+    "destination_id": "dest-alpha",
+    "name": "Alpha City Express",
+    "price": 105.0,
+    "star": 3.0,
+    "rating": 7.9,
+    "brand": "City Express",
+    "free_cancellation": true,
+    "breakfast": true,
+    "distance_km": 1.4
+  },
+  {
+    "hotel_id": "alpha-garden",
+    "destination_id": "dest-alpha",
+    "name": "Alpha Garden Hotel",
+    "price": 128.0,
+    "star": 3.0,
+    "rating": 8.6,
+    "brand": null,
+    "free_cancellation": false,
+    "breakfast": true,
+    "distance_km": 0.8
+  },
+  {
+    "hotel_id": "alpha-grand",
+    "destination_id": "dest-alpha",
+    "name": "Alpha Grand",
+    "price": 168.0,
+    "star": 4.0,
+    "rating": 8.9,
+    "brand": "Grand Collection",
+    "free_cancellation": true,
+    "breakfast": true,
+    "distance_km": 2.1
+  },
+  {
+    "hotel_id": "beta-mid",
+    "destination_id": "dest-beta",
+    "name": "Beta Midtown",
+    "price": 210.0,
+    "star": 4.0,
+    "rating": 8.2,
+    "brand": null,
+    "free_cancellation": true,
+    "breakfast": false,
+    "distance_km": 0.9
+  },
+  {
+    "hotel_id": "beta-plaza",
+    "destination_id": "dest-beta",
+    "name": "Beta Plaza",
+    "price": 265.0,
+    "star": 4.0,
+    "rating": 8.7,
+    "brand": "Plaza",
+    "free_cancellation": true,
+    "breakfast": true,
+    "distance_km": 1.7
+  },
+  {
+    "hotel_id": "beta-lux",
+    "destination_id": "dest-beta",
+    "name": "Beta Luxury Resort",
+    "price": 420.0,
+    "star": 5.0,
+    "rating": 9.3,
+    "brand": "Luxury Resorts",
+    "free_cancellation": true,
+    "breakfast": true,
+    "distance_km": 4.5
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "items": "data.list",
+  "next_cursor": "data.page_token",
+  "total": "data.total",
+  "hotel_id": "hotelId",
+  "destination_id": "cityCode",
+  "name": "hotelName",
+  "price": "price.amount",
+  "star": "star",
+  "rating": "review.score",
+  "brand": "brand.name",
+  "free_cancellation": "policy.freeCancel",
+  "breakfast": "meal.breakfast",
+  "distance_km": "location.distanceKm",
+  "updated_at": "modifiedAt"
+}

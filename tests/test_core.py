@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from staybalance.adapters.storage.memory import MemoryStore
+from staybalance.adapters.storage.sqlite import SqliteStore
+from staybalance.application.catalog import Catalog
+from staybalance.application.evaluation import OfflineEvaluator
+from staybalance.application.ingest import HotelIngestionService
+from staybalance.application.ports import HotelPage, HotelQuery
+from staybalance.application.ranking import LinearWtpRanker
+from staybalance.application.recall import AttributeClusterRecall
+from staybalance.application.recommend import RecommendationService
+from staybalance.application.updates import PreferenceObservation, PreferenceUpdateService
+from staybalance.domain.destination_typing import assign_type_labels, compute_destination_stats
+from staybalance.domain.features import build_features
+from staybalance.domain.metrics import ndcg_at_k, recall_at_k
+from staybalance.domain.models import Booking, DestinationStats, Hotel, ecdf
+from staybalance.domain.params import (
+    ContextParams,
+    GroupPrior,
+    NormalPosterior,
+    has_personal_signal,
+    is_informative,
+    neutral_prior,
+)
+
+
+def hotel(
+    hotel_id: str,
+    destination_id: str,
+    *,
+    price: float | None,
+    star: float | None,
+    rating: float | None,
+    brand: str | None = None,
+    distance_km: float | None = 1.0,
+) -> Hotel:
+    return Hotel(
+        hotel_id=hotel_id,
+        destination_id=destination_id,
+        price=price,
+        star=star,
+        rating=rating,
+        brand=brand,
+        free_cancellation=True,
+        breakfast=True,
+        distance_km=distance_km,
+    )
+
+
+def build_recommender(store: MemoryStore) -> RecommendationService:
+    return RecommendationService(
+        store,
+        store,
+        AttributeClusterRecall(),
+        LinearWtpRanker(),
+    )
+
+
+class DomainTests(unittest.TestCase):
+    def test_price_percentile_uses_midrank(self) -> None:
+        self.assertAlmostEqual(ecdf((100.0, 200.0), 100.0), 0.25)
+        self.assertAlmostEqual(ecdf((100.0, 200.0), 150.0), 0.5)
+        self.assertAlmostEqual(ecdf((100.0, 200.0), 200.0), 0.75)
+        self.assertEqual(ecdf((), 42.0), 0.5)
+
+    def test_destination_types_are_stable_under_fixed_cutoffs(self) -> None:
+        stats = {
+            "a": DestinationStats("a", median_price=90.0),
+            "b": DestinationStats("b", median_price=200.0),
+            "c": DestinationStats("c", median_price=400.0),
+            "d": DestinationStats("d", median_price=None),
+        }
+        labels = assign_type_labels(stats, cutoffs=(150.0, 300.0))
+        self.assertEqual(labels["a"], "tier_low")
+        self.assertEqual(labels["b"], "tier_mid")
+        self.assertEqual(labels["c"], "tier_high")
+        self.assertEqual(labels["d"], "tier_unknown")
+
+    def test_features_discretize_within_destination(self) -> None:
+        hotels = [
+            hotel("h1", "d", price=100, star=3, rating=7.0, distance_km=0.5),
+            hotel("h2", "d", price=150, star=4, rating=8.0, distance_km=1.0),
+            hotel("h3", "d", price=400, star=5, rating=9.0, distance_km=4.0),
+        ]
+        stats = compute_destination_stats(hotels)["d"]
+        features = build_features(hotels[2], stats)
+        self.assertEqual(features["star_5"], 1.0)
+        self.assertEqual(features["rating_top_quartile"], 1.0)
+        self.assertEqual(features["distance_far"], 1.0)
+        self.assertEqual(features["chain_brand"], 0.0)
+
+    def test_normal_posterior_updates(self) -> None:
+        prior = NormalPosterior(mean=0.0, var=1.0)
+        posterior = prior.observe(1.0, 1.0)
+        self.assertAlmostEqual(posterior.mean, 0.5)
+        self.assertAlmostEqual(posterior.var, 0.5)
+        many = prior.observe_many([1.0, 1.0], 1.0)
+        self.assertAlmostEqual(many.mean, 2.0 / 3.0)
+
+    def test_informative_threshold(self) -> None:
+        prior = NormalPosterior(mean=0.0, var=1.0)
+        self.assertTrue(is_informative(prior, NormalPosterior(0.1, 0.5)))
+        self.assertFalse(is_informative(prior, NormalPosterior(0.1, 0.95)))
+        self.assertFalse(is_informative(prior, None))
+
+    def test_ndcg_and_recall(self) -> None:
+        self.assertAlmostEqual(
+            ndcg_at_k(["a", "b", "c"], {"b": 1.0}, k=10), 1.0 / 1.584962500721156
+        )
+        self.assertEqual(recall_at_k(["a", "b"], {"b"}, k=2), 1.0)
+        self.assertEqual(recall_at_k(["a"], {"b"}, k=10), 0.0)
+
+
+class PipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = MemoryStore()
+        self.hotels = [
+            hotel("h1", "d1", price=100.0, star=3.0, rating=8.0),
+            hotel("h2", "d1", price=200.0, star=4.0, rating=8.5, brand="Chain"),
+        ]
+        self.store.upsert_hotels(self.hotels)
+        self.catalog = Catalog.build(
+            self.hotels, cutoffs=(150.0,), labels=("low", "high")
+        )
+        self.recommender = build_recommender(self.store)
+
+    def test_cold_start_uses_group_prior(self) -> None:
+        result = self.recommender.recommend("u1", "d1", self.catalog, k=10)
+        self.assertFalse(result.personalized)
+        self.assertEqual(result.items[0].hotel_id, "h1")
+
+    def test_personalized_params_drive_ranking(self) -> None:
+        prior = neutral_prior("high")
+        params = ContextParams(
+            user_id="u1",
+            destination_type="high",
+            wtp={"star_4": NormalPosterior(mean=1.0, var=0.01)},
+            alpha=NormalPosterior(mean=0.0, var=0.01),
+            cluster_freq={},
+        )
+        self.assertTrue(has_personal_signal(params, prior))
+        self.store.put_params(params)
+
+        result = self.recommender.recommend("u1", "d1", self.catalog, k=10)
+        self.assertTrue(result.personalized)
+        self.assertEqual(result.items[0].hotel_id, "h2")
+
+    def test_preference_update_persists_posterior_and_cluster(self) -> None:
+        service = PreferenceUpdateService(self.store, self.store)
+        updated = service.apply(
+            PreferenceObservation(
+                user_id="u1",
+                destination_type="high",
+                wtp={"star_4": 1.0},
+                wtp_noise_var=0.1,
+                alpha=0.0,
+                alpha_noise_var=0.1,
+                cluster_signature="star_4|chain_brand",
+            )
+        )
+        self.assertAlmostEqual(updated.wtp["star_4"].var, 1.0 / 14.0)
+        self.assertEqual(updated.cluster_freq["star_4|chain_brand"], 1)
+        stored = self.store.get_params("u1", "high")
+        assert stored is not None
+        self.assertAlmostEqual(stored.alpha.mean, (0.3 * 4.0) / 14.0)
+
+    def test_ingest_is_paginated_and_checkpointed(self) -> None:
+        class FakeProvider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def fetch(self, query: HotelQuery) -> HotelPage:
+                self.calls += 1
+                if query.cursor is None:
+                    return HotelPage(
+                        hotels=(Hotel("a", "d"),), next_cursor="page-2"
+                    )
+                return HotelPage(hotels=(Hotel("b", "d"),), next_cursor=None)
+
+        provider = FakeProvider()
+        store = MemoryStore()
+        service = HotelIngestionService(
+            provider, store, checkpoints=store, page_size=1, max_pages=5
+        )
+        report = service.ingest("d")
+        self.assertEqual(provider.calls, 2)
+        self.assertEqual(report.fetched, 2)
+        self.assertEqual(report.upserted, 2)
+        self.assertTrue(report.exhausted)
+        self.assertEqual(store.hotel_count(), 2)
+        self.assertEqual(store.get_checkpoint("hotels:d"), "")
+
+    def test_evaluation_applies_time_split_and_buckets(self) -> None:
+        self.store.upsert_bookings(
+            [
+                Booking(
+                    "b1", "u1", "h1", "d1", 100.0, datetime(2025, 1, 10)
+                ),
+                Booking(
+                    "b2", "u1", "h2", "d1", 200.0, datetime(2025, 2, 10)
+                ),
+            ]
+        )
+        evaluator = OfflineEvaluator(self.recommender, self.store, self.catalog)
+        report = evaluator.run(datetime(2025, 1, 20, tzinfo=timezone.utc), k=10)
+        self.assertEqual(report.cases, 1)
+        bucket = next(item for item in report.buckets if item.label == "1-3")
+        self.assertEqual(bucket.cases, 1)
+        self.assertGreaterEqual(report.overall_ndcg, 0.0)
+
+
+class SqliteTests(unittest.TestCase):
+    def test_round_trip_hotels_params_and_priors(self) -> None:
+        with TemporaryDirectory() as tmp:
+            store = SqliteStore(Path(tmp) / "test.db")
+            store.init_schema()
+            store.upsert_hotels(
+                [
+                    Hotel(
+                        "h1",
+                        "d1",
+                        price=99.5,
+                        star=4,
+                        rating=8.4,
+                        brand="X",
+                        free_cancellation=True,
+                        breakfast=False,
+                    )
+                ]
+            )
+            expected = hotel("h1", "d1", price=99.5, star=4.0, rating=8.4)
+            store.put_params(
+                ContextParams(
+                    "u1",
+                    "tier_low",
+                    {"star_4": NormalPosterior(0.2, 0.05)},
+                    NormalPosterior(0.1, 0.2),
+                    {"star_4|chain_brand": 2},
+                )
+            )
+            store.put_prior(
+                GroupPrior(
+                    "tier_low",
+                    {"star_4": NormalPosterior(0.1, 0.3)},
+                    NormalPosterior(0.4, 0.2),
+                    {"star_4|chain_brand": 0.7},
+                )
+            )
+
+            loaded = store.get_hotel("h1")
+            assert loaded is not None
+            self.assertEqual(loaded.hotel_id, "h1")
+            self.assertEqual(loaded.price, 99.5)
+            self.assertEqual(loaded.free_cancellation, expected.free_cancellation)
+
+            params = store.get_params("u1", "tier_low")
+            assert params is not None
+            self.assertAlmostEqual(params.wtp["star_4"].mean, 0.2)
+            self.assertEqual(params.cluster_freq["star_4|chain_brand"], 2)
+
+            prior = store.get_prior("tier_low")
+            assert prior is not None
+            self.assertAlmostEqual(prior.alpha.mean, 0.4)
+            self.assertAlmostEqual(prior.cluster_weights["star_4|chain_brand"], 0.7)
+
+
+if __name__ == "__main__":
+    unittest.main()
